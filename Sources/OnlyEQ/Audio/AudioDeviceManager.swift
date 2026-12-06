@@ -252,25 +252,26 @@ enum AudioDeviceManager {
 
     /// True when any process other than this one is running audio output right
     /// now, ignoring apps in `ignoredBundleIDs` (apps excluded from the EQ do not
-    /// need the engine). Used to release the output device while nothing plays.
-    static func otherProcessIsPlayingOutput(ignoringBundleIDs ignoredBundleIDs: Set<String>) -> Bool {
+    /// need the engine). nil means a query failed: never mistake that for silence.
+    static func otherProcessIsPlayingOutput(ignoringBundleIDs ignoredBundleIDs: Set<String>) -> Bool? {
         var listAddr = address(kAudioHardwarePropertyProcessObjectList)
         var size: UInt32 = 0
-        guard CoreAudio.AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &listAddr, 0, nil, &size) == noErr,
-              size > 0 else { return false }
+        guard CoreAudio.AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &listAddr, 0, nil, &size) == noErr else { return nil }
+        guard size > 0 else { return false }
         var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard CoreAudio.AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &listAddr, 0, nil, &size, &objects) == noErr
-        else { return false }
+        else { return nil }
         let ownPID = ProcessInfo.processInfo.processIdentifier
         for object in objects where object != 0 {
-            guard uint32Property(object, kAudioProcessPropertyIsRunningOutput) == 1 else { continue }
             var pidAddr = address(kAudioProcessPropertyPID)
             var pid: pid_t = -1
             var pidSize = UInt32(MemoryLayout<pid_t>.size)
-            if CoreAudio.AudioObjectGetPropertyData(object, &pidAddr, 0, nil, &pidSize, &pid) == noErr, pid == ownPID { continue }
+            guard CoreAudio.AudioObjectGetPropertyData(object, &pidAddr, 0, nil, &pidSize, &pid) == noErr else { return nil }
+            if pid == ownPID { continue }
             if !ignoredBundleIDs.isEmpty, let bundleID = stringProperty(object, kAudioProcessPropertyBundleID),
                ignoredBundleIDs.contains(bundleID) { continue }
-            return true
+            guard let running = uint32Property(object, kAudioProcessPropertyIsRunningOutput) else { return nil }
+            if running == 1 { return true }
         }
         return false
     }

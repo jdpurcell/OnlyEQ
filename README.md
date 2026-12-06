@@ -59,7 +59,7 @@ A muted global process tap silences the original system output; the tap and the 
 
 Process taps avoid installing and maintaining a separate virtual audio driver. They still add capture/playback latency and can interact with low-level routing in pro-audio apps; use the exclude list for apps that should bypass processing.
 
-When no non-excluded app has a running output stream for about 20 seconds, OnlyEQ releases its audio tap and output device. Playback restarts the EQ; the first fraction of a second may play without EQ. Apps that keep silent output streams open can prevent idle release.
+When no non-excluded app has a running output stream for about 20 seconds, OnlyEQ releases its audio tap and output device. Playback restarts the EQ; the first fraction of a second may play without EQ. Apps that keep silent output streams open can prevent idle release. Outputs without hardware volume control stay active so unprocessed playback cannot bypass OnlyEQ's software volume setting.
 
 `defaults write com.onlyeq.app idleReleaseSeconds -float N` changes the idle delay; use `0` to disable idle release, then restart OnlyEQ.
 

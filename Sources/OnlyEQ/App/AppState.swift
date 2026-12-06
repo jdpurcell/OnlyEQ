@@ -149,7 +149,7 @@ final class AppState: ObservableObject {
     }
     @Published private(set) var isIdleReleased = false
     private var idleCheckTimer: Timer?
-    private var lastPlaybackSeen = Date()
+    private var lastPlaybackSeen = ProcessInfo.processInfo.systemUptime
     private var resumeListener: (deviceID: AudioObjectID, block: AudioObjectPropertyListenerBlock)?
 
     // MARK: - Setup
@@ -193,7 +193,7 @@ final class AppState: ObservableObject {
             removeResumeListener()
             isIdleReleased = false
         }
-        lastPlaybackSeen = Date()
+        lastPlaybackSeen = ProcessInfo.processInfo.systemUptime
         if isEnabled {
             engineAudioConfirmationLogged = false
             engine.start(excludedBundleIDs: excludedBundleIDs)
@@ -299,15 +299,30 @@ final class AppState: ObservableObject {
         if isIdleReleased {
             // Fallback for starts the device listener cannot see, e.g. another
             // client (an excluded app) already had the device running.
-            if playing { resumeFromIdle(reason: "playback seen") }
+            if !hasHardwareVolume || playing == true { resumeFromIdle(reason: "playback or software volume") }
             return
         }
         guard engine.state == .running else { return }
-        if playing {
-            lastPlaybackSeen = Date()
-        } else if Date().timeIntervalSince(lastPlaybackSeen) >= idleReleaseSeconds {
+        if playing != false {
+            // Unknown playback state resets the grace period, just like playback.
+            lastPlaybackSeen = ProcessInfo.processInfo.systemUptime
+        } else if Self.shouldReleaseForIdle(
+            playbackRunning: playing, hasHardwareVolume: hasHardwareVolume,
+            quietSeconds: ProcessInfo.processInfo.systemUptime - lastPlaybackSeen,
+            releaseSeconds: idleReleaseSeconds
+        ) {
             releaseForIdle()
         }
+    }
+
+    nonisolated static func shouldReleaseForIdle(
+        playbackRunning: Bool?, hasHardwareVolume: Bool,
+        quietSeconds: TimeInterval, releaseSeconds: TimeInterval
+    ) -> Bool {
+        // Without hardware volume, unprocessed playback on resume could bypass
+        // OnlyEQ's software attenuation and suddenly play at full device volume.
+        playbackRunning == false && hasHardwareVolume
+            && releaseSeconds > 0 && quietSeconds >= releaseSeconds
     }
 
     private func releaseForIdle() {
@@ -339,16 +354,19 @@ final class AppState: ObservableObject {
         }
         if AudioObjectAddPropertyListenerBlock(deviceID, &address, .main, block) == noErr {
             resumeListener = (deviceID, block)
+            // Playback may have started between stopping and installing the listener.
+            deviceRunningChanged(deviceID)
         }
     }
 
     private func deviceRunningChanged(_ deviceID: AudioObjectID) {
-        guard isIdleReleased, AudioDeviceManager.isRunningSomewhere(deviceID) else { return }
+        guard isIdleReleased, resumeListener?.deviceID == deviceID,
+              AudioDeviceManager.isRunningSomewhere(deviceID) else { return }
         // The player's own "running output" flag can trail the device by a moment.
         for delay in [0.0, 0.3, 1.0] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self, self.isIdleReleased,
-                      AudioDeviceManager.otherProcessIsPlayingOutput(ignoringBundleIDs: self.excludedBundleIDs) else { return }
+                guard let self, self.isIdleReleased, self.resumeListener?.deviceID == deviceID,
+                      AudioDeviceManager.otherProcessIsPlayingOutput(ignoringBundleIDs: self.excludedBundleIDs) == true else { return }
                 self.resumeFromIdle(reason: "output device started")
             }
         }
@@ -460,6 +478,9 @@ final class AppState: ObservableObject {
         flushWorkingPresetPersistence()
         refreshDevices()
         let defaultDeviceID = AudioDeviceManager.defaultOutputDeviceID()
+        if isIdleReleased, currentDevice != nil, !hasHardwareVolume {
+            resumeFromIdle(reason: "output needs software volume")
+        }
 
         // A process tap with `.mutedWhenTapped` silences the original system
         // mix. If Core Audio temporarily publishes no usable default output,

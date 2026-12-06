@@ -771,6 +771,24 @@ enum TestRunner {
             ) == .none,
             "idle-released engine is not rebuilt by its own teardown"
         )
+        expect(AppState.shouldReleaseForIdle(playbackRunning: false, hasHardwareVolume: true,
+                                            quietSeconds: 20, releaseSeconds: 20),
+               "idle speakers release at the grace-period boundary")
+        expect(!AppState.shouldReleaseForIdle(playbackRunning: true, hasHardwareVolume: true,
+                                             quietSeconds: 30, releaseSeconds: 20),
+               "active playback never releases")
+        expect(!AppState.shouldReleaseForIdle(playbackRunning: nil, hasHardwareVolume: true,
+                                             quietSeconds: 30, releaseSeconds: 20),
+               "failed playback queries never release")
+        expect(!AppState.shouldReleaseForIdle(playbackRunning: false, hasHardwareVolume: false,
+                                             quietSeconds: 30, releaseSeconds: 20),
+               "software-volume outputs retain processing to prevent volume jumps")
+        expect(!AppState.shouldReleaseForIdle(playbackRunning: false, hasHardwareVolume: true,
+                                             quietSeconds: 19, releaseSeconds: 20),
+               "brief pauses keep the engine running")
+        expect(!AppState.shouldReleaseForIdle(playbackRunning: false, hasHardwareVolume: true,
+                                             quietSeconds: 30, releaseSeconds: 0),
+               "zero idle delay disables release")
         expect(
             AppState.topologyAction(
                 isEnabled: true, engineIsRunning: false,
