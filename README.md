@@ -6,38 +6,32 @@
 
 System-wide parametric EQ for macOS. Lives in the menu bar. No virtual audio drivers.
 
-Every Mac EQ I tried either made me install BlackHole or a HAL driver, charged for parametric bands, or buried a simple job under a complicated UI. OnlyEQ instead uses the process tap API Apple added in macOS 14.4: it taps the system output mix, runs it through biquad filters, and plays the result back to your output device. Nothing to install, no password, no coreaudiod restarts, and your volume keys keep working. Adds about 10 ms of latency at the default 256-frame buffer (configurable from 128 to 1024 in Settings — this is fine for music and video; for latency-critical monitoring in a DAW, add the DAW to the exclude list instead).
+This fork of [zollans/OnlyEQ](https://github.com/zollans/OnlyEQ) removes the automatic updater and adds a GitHub Actions workflow for Developer ID-signed, notarized DMGs.
+
+OnlyEQ captures the system output mix using Core Audio process taps, applies parametric EQ, and plays the result through your current output device. It supports separate settings for built-in speakers, headphones, and other outputs without installing a driver.
 
 ## Install
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/zollans/OnlyEQ/main/scripts/install.sh | bash
-```
+Requires **macOS 14.4 or newer**, on Apple Silicon or Intel.
 
-The app isn't notarized (there's no paid developer account behind this), so the script clears the quarantine flag after downloading — [read it first](scripts/install.sh) if that concerns you.
+### Signed DMG
 
-With [Homebrew](https://brew.sh):
+Run the repository's **Release** workflow after configuring its signing secrets, then download the DMG artifact from the completed run. Open the DMG and drag OnlyEQ into Applications. The workflow signs and notarizes both the app and the DMG; it does not publish a GitHub Release. See [Building a signed release](RELEASING.md).
 
-```sh
-brew tap zollans/tap
-brew trust --cask zollans/tap/onlyeq
-brew install --cask onlyeq
-```
+### Build from source
 
-Homebrew asks you to trust casks from taps outside its official ones; `brew trust` covers only the OnlyEQ cask. Homebrew keeps the quarantine flag, so on first launch open System Settings → Privacy & Security and click **Open Anyway**.
-
-Or build from source, it takes about a minute and only needs the Xcode Command Line Tools:
+From a checkout of this repository, with compatible Xcode Command Line Tools or full Xcode installed:
 
 ```sh
-git clone https://github.com/zollans/OnlyEQ && cd OnlyEQ
-./scripts/build-app.sh && cp -R build/OnlyEQ.app /Applications/
+bash scripts/build-app.sh
+cp -R build/OnlyEQ.app /Applications/
 ```
 
-Requires macOS 14.4 or newer. On first launch it asks for System Audio Recording permission — that's the tap. macOS shows the purple recording indicator while EQ is active; audio never leaves your machine.
+Local builds are ad-hoc signed by default. Developer ID signing and notarized packaging are optional; see [release instructions](RELEASING.md), including the SDK workaround for Command Line Tools installations missing the macOS 27 SwiftUI macro plugin.
 
-OnlyEQ checks for signed updates automatically and installs them in the background. The original Mac that held the Sparkle private key became unavailable before the key was backed up. Versions through 1.2.3 trust that old key, and OnlyEQ is ad-hoc signed rather than Developer ID signed, so Sparkle cannot securely rotate to a replacement key through an automatic update.
+On first launch, allow **System Audio Recording** when prompted. macOS shows a recording indicator while EQ is active. Audio is processed locally, not uploaded.
 
-Version 1.2.4 therefore starts a new signing chain with a backed-up key and a separate `appcast-v2.xml` feed. Keeping the feeds separate prevents older clients from being offered an archive they cannot verify. Versions through 1.2.3 need one manual installation of 1.2.4; automatic updates resume normally afterward. Right-click the menu-bar icon and choose **Check for Updates…** to check immediately.
+This fork has **no automatic update checks or installation**. To update, replace the app with a new build.
 
 ## What it does
 
@@ -46,7 +40,7 @@ Version 1.2.4 therefore starts a new signing chain with a backed-up key and a se
   <img src="docs/screenshots/editor-channels.png" width="760" alt="OnlyEQ editor with separate left and right bands">
 </p>
 
-- Parametric EQ with a draggable curve editor. Peak, shelves, high/low pass, notch, band pass — as many bands as you want.
+- Parametric EQ with a draggable curve editor. Peak, shelves, high/low pass, notch, and band pass filters.
 - Separate left and right EQ when you need it: switch any band to L or R only, and the curve splits to show each channel. Reads and writes Equalizer APO `Channel:` blocks, so per-channel REW and AutoEq exports load as-is.
 - Exports the current preset as Equalizer APO / AutoEq text or OnlyEQ JSON.
 - Imports every headphone EQ format I could find: AutoEq, Equalizer APO, peqdb, Wavelet/GraphicEQ, Poweramp, OPRA, Peace, REW, eqMac. Drop a file, paste text, or search the peqdb and AutoEq databases from inside the app.
@@ -54,7 +48,6 @@ Version 1.2.4 therefore starts a new signing chain with a backed-up key and a se
 - Volume boost up to 200%, automatic preamp so boosted EQ doesn't clip, a limiter as a safety net, A/B compare, one-click bypass.
 - An exclude list for apps that handle their own audio (DAWs, Zoom).
 - Global hotkeys for toggling EQ and cycling output devices. Launch at login. That's it — one popover, one editor window, one settings window.
-- Signed automatic updates powered by [Sparkle](https://sparkle-project.org/).
 
 <p align="center">
   <img src="docs/screenshots/import.png" width="620" alt="OnlyEQ import sheet">
@@ -62,15 +55,13 @@ Version 1.2.4 therefore starts a new signing chain with a backed-up key and a se
 
 ## How it works
 
-A muted global process tap silences the original system output; the tap and the real output device get wrapped in a private aggregate device; an IO callback reads the tapped audio, runs it through RBJ cookbook biquads (plus preamp and a stereo-linked limiter), and writes it to the device. Filter changes swap in atomically without touching the audio thread.
+A muted global process tap silences the original system output; the tap and the real output device get wrapped in a private aggregate device; an IO callback reads the tapped audio, runs it through RBJ cookbook biquads (plus preamp and a stereo-linked limiter), and writes it to the device. Filter coefficients are prepared off the audio thread. The render callback adopts pending changes using a nonblocking try-lock; if an update is busy, it keeps the previous settings for that buffer.
 
-This is the same approach the newer generation of Mac audio tools moved to after macOS 14.4, and it kills the classic virtual-driver failure modes: Bluetooth devices distorting until reconnect, sample-rate mismatches, apps escaping the EQ because they pin their output device, and the driver breaking on every macOS update.
-
-Trade-offs, honestly: the purple recording dot is always on while EQ runs, macOS below 14.4 isn't supported, and pro-audio apps doing their own low-level routing can misbehave with taps — that's what the exclude list is for.
+Process taps avoid installing and maintaining a separate virtual audio driver. They still add capture/playback latency and can interact with low-level routing in pro-audio apps; use the exclude list for apps that should bypass processing.
 
 ## Development
 
-Plain SwiftPM with no Xcode project. Sparkle is the sole package dependency:
+Plain SwiftPM with no Xcode project or external package dependencies:
 
 ```sh
 swift run OnlyEQ --test               # self-test suite (importer + DSP)
@@ -80,10 +71,9 @@ swift run OnlyEQ --profile-suggestion-probe # previews Bluetooth profile discove
 swift run OnlyEQ --menu-panel-probe    # previews the arrowless menu panel
 swift run OnlyEQ --screenshots out/   # renders the README screenshots
 ./scripts/build-app.sh release        # universal binary release build
-./scripts/prepare-release.sh 1.2.5    # signed archive + v2 appcast
 ```
 
-Tests run inside the binary because the Command Line Tools don't ship XCTest. Diagnostics land in `~/Library/Logs/OnlyEQ.log`.
+Tests run inside the binary because the Command Line Tools don't ship XCTest. Diagnostics land in `~/Library/Logs/OnlyEQ.log`. See [RELEASING.md](RELEASING.md) for signing, notarization, and workflow setup.
 
 ## Credits
 

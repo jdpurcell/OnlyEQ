@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: macOS universal DMG
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      BUILD_SYSTEM: native
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build app
+        run: bash scripts/build-app.sh release
+
+      - name: Run self-tests
+        run: build/OnlyEQ.app/Contents/MacOS/OnlyEQ --test
+
+      - name: Sign, package, and notarize
+        shell: pwsh
+        env:
+          APPLE_DEVID_APP_CERT_DATA: ${{ secrets.APPLE_DEVID_APP_CERT_DATA }}
+          APPLE_DEVID_APP_CERT_PASS: ${{ secrets.APPLE_DEVID_APP_CERT_PASS }}
+          APPLE_ID_USER: ${{ secrets.APPLE_ID_USER }}
+          APPLE_ID_PASS: ${{ secrets.APPLE_ID_PASS }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          & ./scripts/install_cert_macos.ps1
+          bash scripts/package-release.sh
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/OnlyEQ-*-macOS-universal.dmg
+          if-no-files-found: error
+          archive: false

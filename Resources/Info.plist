@@ -26,14 +26,6 @@
 	<string>OnlyEQ captures system audio so it can apply EQ in real time. Audio never leaves your Mac.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Free and open — no license required.</string>
-	<key>SUFeedURL</key>
-	<string>https://raw.githubusercontent.com/zollans/OnlyEQ/main/appcast-v2.xml</string>
-	<key>SUPublicEDKey</key>
-	<string>r5SvxI0Rl5w0dW4XgJIq/TuAq3m6bHPqpmIyp0aHh/o=</string>
-	<key>SUEnableAutomaticChecks</key>
-	<true/>
-	<key>SUAutomaticallyUpdate</key>
-	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

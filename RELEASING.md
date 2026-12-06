@@ -1,28 +1,32 @@
-# Releasing OnlyEQ
+# Building a signed release
 
-OnlyEQ uses Sparkle 2 for signed automatic updates. Releases starting with 1.2.4 use the Ed25519 private key stored in the macOS login Keychain under the account `zollans.OnlyEQ.v2`; never commit or upload an exported private key. The corresponding public key lives in `Resources/Info.plist`.
+This fork has no Sparkle updater. Releases are universal macOS DMGs with Developer ID signing and notarization tickets stapled to both the app and the DMG.
 
-The original signing key used through 1.2.3 was lost. Version 1.2.4 is therefore a one-time manual bridge release: users on 1.2.3 or earlier must reinstall it manually. It uses the separate `appcast-v2.xml` feed so older clients are not offered an update they cannot verify. Once 1.2.4 is installed, later releases update automatically through the v2 feed.
+## GitHub Actions
 
-For each release:
+Add these repository secrets, then run **Actions → Release → Run workflow**:
 
-1. Increment both `CFBundleVersion` and `CFBundleShortVersionString` in `Resources/Info.plist`.
-2. Add `release-notes/VERSION.md`.
-3. Run `./scripts/prepare-release.sh VERSION`.
-4. Commit the source changes and generated `appcast-v2.xml`, merge them to `main`, and tag the merged commit as `vVERSION`.
-5. Publish `build/OnlyEQ.app.zip` and `appcast-v2.xml` as release assets, using the versioned release-notes file as the GitHub release notes.
-6. Run `./scripts/bump-cask.sh VERSION` to point the Homebrew cask in [zollans/homebrew-tap](https://github.com/zollans/homebrew-tap) at the new release. It takes the checksum from GitHub's digest of the uploaded zip, so run it only after the release is published.
+- `APPLE_DEVID_APP_CERT_DATA`: base64-encoded Developer ID Application `.p12`, including its private key.
+- `APPLE_DEVID_APP_CERT_PASS`: password for that `.p12`.
+- `APPLE_ID_USER`: Apple ID used for notarization.
+- `APPLE_ID_PASS`: its app-specific password.
 
-Example publishing command after the release commit is on `main`:
+The workflow builds both architectures, runs the self-tests, and uploads `OnlyEQ-VERSION-macOS-universal.dmg` as an artifact. It does not publish a GitHub Release. The Team ID comes from the app's signature. The temporary signing keychain is left to the ephemeral hosted runner to discard.
+
+## Local build
+
+With your signing identity installed and notarization credentials stored using `notarytool store-credentials`:
 
 ```sh
-gh release create v1.2.5 \
-  build/OnlyEQ.app.zip appcast-v2.xml \
-  --title "OnlyEQ 1.2.5" \
-  --notes-file release-notes/1.2.5.md \
-  --target main
+bash scripts/build-app.sh release
+build/OnlyEQ.app/Contents/MacOS/OnlyEQ --test
+APPLE_DEVID_APP_CERT_NAME='Developer ID Application: Your Name (TEAMID)' \
+  NOTARY_PROFILE=DeveloperID-notarization bash scripts/package-release.sh
 ```
 
-The current appcast is served from `https://raw.githubusercontent.com/zollans/OnlyEQ/main/appcast-v2.xml`. Keep the legacy `appcast.xml` frozen at 1.2.3 for clients that still trust the lost key. Update archives must retain the app bundle and Sparkle framework symlinks; `prepare-release.sh` uses `ditto` for that reason.
+On a Command Line Tools installation missing the macOS 27 SwiftUI macro plugin, use the installed macOS 26.5 SDK and native build system:
 
-OnlyEQ is ad-hoc signed rather than Developer ID signed or notarized. Sparkle archive signatures authenticate updates, but losing the Ed25519 private key would require another manual bridge release because Developer ID key rotation is unavailable.
+```sh
+SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk \
+  BUILD_SYSTEM=native bash scripts/build-app.sh release
+```

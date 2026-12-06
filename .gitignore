@@ -4,3 +4,4 @@ build/
 .claude/
 PLAN.md
 DESIGN_PROMPT.md
+dist/
