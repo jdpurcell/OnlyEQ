@@ -507,20 +507,22 @@ private struct DraggableBandNode: View {
     @State private var lastModelUpdate: CFTimeInterval = 0
     @State private var modelUpdateInterval: TimeInterval = 1.0 / 60.0
 
-    /// Where the node and its values were when the pointer went down.
-    private struct DragStart {
-        var center: CGPoint
-        var frequency: Double
-        var gain: Double
+    private struct DragState {
+        let center: CGPoint
+        let frequency: Double
+        let gain: Double
+        var movedX = false
+        var movedY = false
+
+        // Latch each axis independently so a click only selects and a
+        // horizontal drag preserves even a gain outside the visible range.
+        mutating func track(_ translation: CGSize) {
+            let threshold: CGFloat = 3
+            movedX = movedX || abs(translation.width) >= threshold
+            movedY = movedY || abs(translation.height) >= threshold
+        }
     }
-    @State private var dragStart: DragStart?
-    /// Each axis follows the pointer only once it has moved along it, so a
-    /// click just selects, and a horizontal drag never touches the gain (and
-    /// vice versa). Before this, a click rewrote the band from the cursor
-    /// position, snapping off-screen gains such as a -18 dB cut to ±12 dB.
-    @State private var movedX = false
-    @State private var movedY = false
-    private static let moveThreshold: CGFloat = 3
+    @State private var drag: DragState?
 
     private let minF = 20.0, maxF = 20000.0
 
@@ -551,14 +553,14 @@ private struct DraggableBandNode: View {
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { value in
                     if selectedBandID != band.id { selectedBandID = band.id }
-                    let start = dragStart ?? DragStart(
+                    var start = drag ?? DragState(
                         center: CGPoint(x: x(forFrequency: band.frequency), y: y(forDB: band.gain)),
                         frequency: band.frequency, gain: band.gain)
-                    if dragStart == nil { dragStart = start }
-                    let moved = movement(value.translation)
-                    guard moved.x || moved.y else { return }
+                    start.track(value.translation)
+                    drag = start
+                    guard start.movedX || start.movedY else { return }
 
-                    let update = mapped(value.translation, from: start, moved: moved)
+                    let update = mapped(value.translation, from: start)
                     dragPosition = update.position
 
                     let now = CACurrentMediaTime()
@@ -572,28 +574,17 @@ private struct DraggableBandNode: View {
                 }
                 .onEnded { value in
                     defer {
-                        dragStart = nil
-                        movedX = false
-                        movedY = false
+                        drag = nil
                         dragPosition = nil
                         lastModelUpdate = 0
                     }
-                    let moved = movement(value.translation)
-                    guard let start = dragStart, moved.x || moved.y else { return }
-                    let update = mapped(value.translation, from: start, moved: moved)
+                    guard var start = drag else { return }
+                    start.track(value.translation)
+                    guard start.movedX || start.movedY else { return }
+                    let update = mapped(value.translation, from: start)
                     onChange?(band.id, update.frequency, update.gain)
                     onEnded?()
                 })
-    }
-
-    /// Latches each axis once the pointer has moved far enough along it.
-    /// Returns the result directly rather than reading the state back.
-    private func movement(_ translation: CGSize) -> (x: Bool, y: Bool) {
-        let x = movedX || abs(translation.width) >= Self.moveThreshold
-        let y = movedY || abs(translation.height) >= Self.moveThreshold
-        if x != movedX { movedX = x }
-        if y != movedY { movedY = y }
-        return (x, y)
     }
 
     private func x(forFrequency frequency: Double) -> CGFloat {
@@ -607,16 +598,15 @@ private struct DraggableBandNode: View {
     /// Moves the node by the drag's translation from where it started, so it
     /// keeps the offset at which it was grabbed instead of jumping to the
     /// cursor. An axis the pointer hasn't moved along keeps its exact value.
-    private func mapped(_ translation: CGSize, from start: DragStart,
-                        moved: (x: Bool, y: Bool)) -> (position: CGPoint, frequency: Double, gain: Double) {
+    private func mapped(_ translation: CGSize, from start: DragState) -> (position: CGPoint, frequency: Double, gain: Double) {
         var position = start.center
         var frequency = start.frequency
         var gain = start.gain
-        if moved.x {
+        if start.movedX {
             position.x = min(max(start.center.x + translation.width, 0), size.width)
             frequency = pow(10, log10(minF) + Double(position.x / size.width) * (log10(maxF) - log10(minF)))
         }
-        if moved.y {
+        if start.movedY {
             position.y = min(max(start.center.y + translation.height, 0), size.height)
             let rawGain = (0.5 - Double(position.y / size.height)) * rangeDB * 2
             gain = (min(max(rawGain, -rangeDB), rangeDB) * 10).rounded() / 10

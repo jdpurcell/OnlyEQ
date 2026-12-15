@@ -155,13 +155,16 @@ enum TestRunner {
         // Equalizer APO ignores lines starting with "#", and the filter number
         // is optional (its docs write `Filter: ON PK …`).
         r = try PresetImporter.importText("""
+            # [Frequencies]
+              # [Gains]
+            # Room EQ
             # Preamp: -20 dB
             Preamp: -3 dB
             # Filter 1: ON PK Fc 1000 Hz Gain 10 dB Q 1
             Filter: ON PK Fc 50 Hz Gain -3.0 dB Q 2.50
               # GraphicEQ: 20 5; 20000 5
             """)
-        expect(r.detectedFormat == "AutoEq / Equalizer APO parametric", "a commented GraphicEQ line does not take over")
+        expect(r.detectedFormat == "AutoEq / Equalizer APO parametric", "commented format markers do not affect detection")
         expect(r.preset.bands.count == 1 && near(r.preset.bands[0].frequency, 50), "commented filter lines are ignored")
         expect(near(r.preset.bands[0].gain, -3) && near(r.preset.bands[0].q, 2.5), "unnumbered Filter: line imports")
         expect(r.preset.preampDB == -3, "commented preamp lines are ignored")

@@ -61,13 +61,14 @@ enum PresetImporter {
         if let data = text.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) {
             return try importJSON(json)
         }
-        if text.contains("[Frequencies]") || text.contains("[Gains]") {
-            return try parsePeace(text)
+        let lines = uncommentedLines(text)
+        if lines.contains(where: { $0.contains("[Frequencies]") || $0.contains("[Gains]") }) {
+            return try parsePeace(lines)
         }
-        if let graphic = try? parseGraphicEQ(text) {
+        if let graphic = try? parseGraphicEQ(lines) {
             return graphic
         }
-        return try parseParametricText(text)
+        return try parseParametricText(lines)
     }
 
     // MARK: - Parametric text (AutoEq / Equalizer APO / REW / peqdb / Qudelix)
@@ -100,7 +101,7 @@ enum PresetImporter {
         }
     }
 
-    static func parseParametricText(_ text: String) throws -> ImportResult {
+    static func parseParametricText(_ lines: [String]) throws -> ImportResult {
         var bands: [EQBand] = []
         var warnings: [String] = []
         var preamp: Double = 0
@@ -109,13 +110,9 @@ enum PresetImporter {
         // After the first `Channel:` line, APO preamps add up per channel.
         var channelPreamp = (left: 0.0, right: 0.0)
         var skippedChannels = false
-        let isREW = text.contains("Room EQ") || text.contains("Filter Settings file")
+        let isREW = lines.contains { $0.contains("Room EQ") || $0.contains("Filter Settings file") }
 
-        for line in text.components(separatedBy: .newlines) {
-            // Equalizer APO ignores lines starting with "#". The filter and
-            // preamp patterns are not anchored, so skip them here or a
-            // commented-out filter would be imported as a live band.
-            if isComment(line) { continue }
+        for line in lines {
             let ns = line as NSString
             if let m = channelRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
                 if !sawChannelLine { channelPreamp = (preamp, preamp) }
@@ -202,11 +199,8 @@ enum PresetImporter {
 
     // MARK: - GraphicEQ (Wavelet / AutoEq GraphicEQ / JamesDSP)
 
-    static func parseGraphicEQ(_ text: String) throws -> ImportResult {
-        // A commented-out GraphicEQ line must not win over the file's real filters.
-        guard let line = text.components(separatedBy: .newlines).first(where: {
-            !isComment($0) && $0.contains("GraphicEQ:")
-        }) else {
+    static func parseGraphicEQ(_ lines: [String]) throws -> ImportResult {
+        guard let line = lines.first(where: { $0.contains("GraphicEQ:") }) else {
             throw ImportError.unrecognized
         }
         let payload = line.replacingOccurrences(of: "GraphicEQ:", with: "")
@@ -310,7 +304,7 @@ enum PresetImporter {
         if let apo = dict["apo"] as? [String: String],
            let best = apo.keys.compactMap({ Int($0) }).max(),
            let text = apo[String(best)],
-           let parsed = try? parseParametricText(text) {
+           let parsed = try? parseParametricText(uncommentedLines(text)) {
             preamp = parsed.preset.preampDB
         } else if let gain = anyDouble(dict["gain"]), gain > 0 {
             preamp = -gain
@@ -362,10 +356,10 @@ enum PresetImporter {
 
     // MARK: - Peace INI
 
-    static func parsePeace(_ text: String) throws -> ImportResult {
+    static func parsePeace(_ lines: [String]) throws -> ImportResult {
         var sections: [String: [String: String]] = [:]
         var current = ""
-        for rawLine in text.components(separatedBy: .newlines) {
+        for rawLine in lines {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("["), line.hasSuffix("]") {
                 current = String(line.dropFirst().dropLast())
@@ -406,8 +400,10 @@ enum PresetImporter {
     // MARK: - Helpers
 
     /// Equalizer APO comment: the first non-blank character is "#".
-    private static func isComment(_ line: String) -> Bool {
-        line.drop(while: { $0 == " " || $0 == "\t" }).hasPrefix("#")
+    private static func uncommentedLines(_ text: String) -> [String] {
+        text.components(separatedBy: .newlines).filter { line in
+            !line.drop(while: { $0 == " " || $0 == "\t" }).hasPrefix("#")
+        }
     }
 
     private static func parseNumber(_ s: String) -> Double? {
