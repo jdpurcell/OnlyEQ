@@ -488,8 +488,21 @@ private final class PeakMeterNSView: NSView {
     }
 }
 
+private enum BandField: String {
+    case frequency = "Fc", gain = "Gain", q = "Q"
+
+    func tabDestination(backward: Bool) -> BandField? {
+        switch self {
+        case .frequency: backward ? nil : .gain
+        case .gain: backward ? .frequency : .q
+        case .q: backward ? .gain : nil
+        }
+    }
+}
+
 /// Compact per-band card: color dot, type menu, Fc/Gain/Q fields, delete.
 struct BandCard: View {
+    @State private var editing: BandField?
     var index: Int
     @Binding var band: EQBand
     var isSelected: Bool
@@ -519,10 +532,10 @@ struct BandCard: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.tertiary)
             }
-            valueRow("Fc", value: $band.frequency, range: 20...20000, format: freqFormat, parse: parseFreq)
-            valueRow("Gain", value: $band.gain, range: -12...12, format: { String(format: "%.1f dB", $0) },
+            valueRow(.frequency, value: $band.frequency, range: 20...20000, format: freqFormat, parse: parseFreq)
+            valueRow(.gain, value: $band.gain, range: -12...12, format: { String(format: "%.1f dB", $0) },
                      parse: { Double($0.replacingOccurrences(of: "dB", with: "").trimmingCharacters(in: .whitespaces)) })
-            valueRow("Q", value: $band.q, range: 0.1...30, format: { String(format: "%.2f", $0) }, parse: { Double($0) })
+            valueRow(.q, value: $band.q, range: 0.1...30, format: { String(format: "%.2f", $0) }, parse: { Double($0) })
         }
         .padding(8)
         .frame(width: 164)
@@ -558,14 +571,14 @@ struct BandCard: View {
 
     /// Typed values are clamped to the same range the canvas drag allows, so a
     /// stray "0" cannot put a node at log10(0) or push gain off the graph.
-    private func valueRow(_ label: String, value: Binding<Double>, range: ClosedRange<Double>,
+    private func valueRow(_ field: BandField, value: Binding<Double>, range: ClosedRange<Double>,
                           format: @escaping (Double) -> String,
                           parse: @escaping (String) -> Double?) -> some View {
         HStack(spacing: 4) {
-            Text(label).font(.system(size: 9)).foregroundStyle(.secondary).frame(width: 28, alignment: .leading)
+            Text(field.rawValue).font(.system(size: 9)).foregroundStyle(.secondary).frame(width: 28, alignment: .leading)
             // The draft carries the exact unitless value so a band shown as
             // "1.5 kHz" edits as "1534", not "1.5" (which would parse as 1.5 Hz).
-            EditableValueField(text: format(value.wrappedValue),
+            EditableValueField(field: field, editing: $editing, text: format(value.wrappedValue),
                                editText: String(format: "%g", value.wrappedValue)) { input in
                 if let parsed = parse(input), parsed.isFinite {
                     value.wrappedValue = min(max(parsed, range.lowerBound), range.upperBound)
@@ -576,35 +589,44 @@ struct BandCard: View {
 }
 
 /// A tiny click-to-edit text field for band values.
-struct EditableValueField: View {
+private struct EditableValueField: View {
+    let field: BandField
+    @Binding var editing: BandField?
     var text: String
     var editText: String
     var onCommit: (String) -> Void
 
-    @State private var editing = false
     @State private var draft = ""
     @FocusState private var focused: Bool
-    @State private var mouseMonitor: Any?
+    @State private var eventMonitor: Any?
 
-    private func finish(commit: Bool) {
-        guard editing else { return }
-        editing = false
+    private func finish(commit: Bool, next: BandField? = nil) {
+        guard editing == field else { return }
+        editing = next
         if commit && draft != editText { onCommit(draft) }
     }
 
     var body: some View {
-        if editing {
+        if editing == field {
             TextField("", text: $draft)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 10).monospacedDigit())
                 .frame(height: 18)
                 .focused($focused)
                 .onAppear {
+                    draft = editText
                     focused = true
                     // Clicks on non-focusable views don't normally end text editing.
-                    mouseMonitor = NSEvent.addLocalMonitorForEvents(
-                        matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+                    eventMonitor = NSEvent.addLocalMonitorForEvents(
+                        matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
                     ) { event in
+                        if event.type == .keyDown {
+                            guard event.keyCode == 48, // Tab
+                                  event.modifierFlags.isDisjoint(with: [.control, .option, .command]) else { return event }
+                            let backward = event.modifierFlags.contains(.shift)
+                            finish(commit: true, next: field.tabDestination(backward: backward))
+                            return nil
+                        }
                         if let editor = event.window?.firstResponder as? NSTextView,
                            let field = editor.delegate as? NSTextField,
                            field.bounds.contains(field.convert(event.locationInWindow, from: nil)) {
@@ -615,8 +637,8 @@ struct EditableValueField: View {
                     }
                 }
                 .onDisappear {
-                    if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
-                    mouseMonitor = nil
+                    if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+                    eventMonitor = nil
                 }
                 .onChange(of: focused) { _, active in
                     if !active { finish(commit: true) }
@@ -632,10 +654,7 @@ struct EditableValueField: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.vertical, 2).padding(.horizontal, 4)
                 .background(RoundedRectangle(cornerRadius: 4).fill(.quaternary.opacity(0.5)))
-                .onTapGesture {
-                    draft = editText
-                    editing = true
-                }
+                .onTapGesture { editing = field }
         }
     }
 }
