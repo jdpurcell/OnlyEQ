@@ -583,17 +583,49 @@ struct EditableValueField: View {
 
     @State private var editing = false
     @State private var draft = ""
+    @FocusState private var focused: Bool
+    @State private var mouseMonitor: Any?
+
+    private func finish(commit: Bool) {
+        guard editing else { return }
+        editing = false
+        if commit && draft != editText { onCommit(draft) }
+    }
 
     var body: some View {
         if editing {
-            TextField("", text: $draft, onCommit: {
-                onCommit(draft)
-                editing = false
-            })
-            .textFieldStyle(.roundedBorder)
-            .font(.system(size: 10).monospacedDigit())
-            .frame(height: 18)
-            .onExitCommand { editing = false }
+            TextField("", text: $draft)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 10).monospacedDigit())
+                .frame(height: 18)
+                .focused($focused)
+                .onAppear {
+                    focused = true
+                    // Clicks on non-focusable views don't normally end text editing.
+                    mouseMonitor = NSEvent.addLocalMonitorForEvents(
+                        matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+                    ) { event in
+                        if let editor = event.window?.firstResponder as? NSTextView,
+                           let field = editor.delegate as? NSTextField,
+                           field.bounds.contains(field.convert(event.locationInWindow, from: nil)) {
+                            return event
+                        }
+                        finish(commit: true)
+                        return event
+                    }
+                }
+                .onDisappear {
+                    if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+                    mouseMonitor = nil
+                }
+                .onChange(of: focused) { _, active in
+                    if !active { finish(commit: true) }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+                    finish(commit: true)
+                }
+                .onSubmit { finish(commit: true) }
+                .onExitCommand { finish(commit: false) }
         } else {
             Text(text)
                 .font(.system(size: 10).monospacedDigit())
