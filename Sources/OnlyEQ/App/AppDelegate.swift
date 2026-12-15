@@ -124,13 +124,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // A menu bar click can reach dismissal observers before the button's
+    // mouse-up action. Leave that click to the button so it toggles only once.
+    private var mouseIsOverStatusItem: Bool {
+        guard let button = statusItem.button, let window = button.window else { return false }
+        let bounds = window.convertToScreen(button.convert(button.bounds, to: nil))
+        return bounds.contains(NSEvent.mouseLocation)
+    }
+
     private func installPanelDismissalObservers() {
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
         ) { [weak self] event in
             guard let self, self.menuPanel.isVisible else { return event }
             let statusWindow = self.statusItem.button?.window
-            if event.window !== self.menuPanel, event.window !== statusWindow {
+            if event.window !== self.menuPanel, event.window !== statusWindow, !self.mouseIsOverStatusItem {
                 DispatchQueue.main.async { [weak self] in self?.hideMenuPanel() }
             }
             return event
@@ -148,7 +156,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey]
                 as? NSRunningApplication
             guard application?.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
-            Task { @MainActor in self?.hideMenuPanel() }
+            Task { @MainActor in
+                guard let self, !self.mouseIsOverStatusItem else { return }
+                self.hideMenuPanel()
+            }
         }
 
         hidePanelObserver = NotificationCenter.default.addObserver(
